@@ -1,8 +1,7 @@
 # yargs
 
 A reflection-based, generic, type-safe CLI parser for Go that reads struct tags
-and generates help text, with subcommands, grouped commands, and agent-readable
-CLI context.
+and generates help for subcommands and command groups.
 
 ## Table of Contents
 
@@ -11,7 +10,7 @@ CLI context.
 - [Quick Start (Single Command)](#quick-start-single-command)
 - [Subcommands (Global + Command Flags)](#subcommands-global--command-flags)
 - [Command Groups ("gh repo" style)](#command-groups-gh-repo-style)
-- [Help Generation (Human + Agent)](#help-generation-human--agent)
+- [Help Generation](#help-generation)
 - [Help metadata fields](#help-metadata-fields)
 - [Flag Tags](#flag-tags)
 - [Supported Flag Types](#supported-flag-types)
@@ -32,7 +31,7 @@ CLI context.
 - Type-safe flag parsing with Go generics.
 - Global + subcommand flag separation (including mixed ordering).
 - Positional argument schemas with validation and auto-population.
-- Automatic human help plus agent-readable CLI context.
+- Automatic help for commands and command groups.
 - Command groups ("docker run"-style) and aliases.
 - Flags can appear anywhere; supports `--` passthrough.
 - Optional flags via pointer types; defaults via struct tags.
@@ -43,7 +42,7 @@ CLI context.
 ## Install
 
 ```bash
-go get github.com/shayne/yargs@latest
+go get github.com/shayne/yargs/v2@latest
 ```
 
 ## Quick Start (Single Command)
@@ -58,7 +57,7 @@ import (
     "log"
     "os"
 
-    "github.com/shayne/yargs"
+    "github.com/shayne/yargs/v2"
 )
 
 type Flags struct {
@@ -89,7 +88,7 @@ import (
     "fmt"
     "os"
 
-    "github.com/shayne/yargs"
+    "github.com/shayne/yargs/v2"
 )
 
 type GlobalFlags struct {
@@ -224,12 +223,7 @@ groups := map[string]yargs.Group{
 _ = yargs.RunSubcommandsWithGroups(context.Background(), os.Args[1:], config, GlobalFlags{}, nil, groups)
 ```
 
-## Help Generation (Human + Agent)
-
-Yargs can emit human help for people and agent-readable context for automation
-agents from the same metadata.
-
-### Human help
+## Help Generation
 
 - Global: `GenerateGlobalHelp`
 - Group: `GenerateGroupHelp`
@@ -237,42 +231,10 @@ agents from the same metadata.
 - Subcommand: `GenerateSubCommandHelp`
 - Dispatcher: `RunSubcommands` and `RunSubcommandsWithGroups`
 
-### Agent help
-
-- Global: `GenerateAgentHelp`
-- Command, group, or group command: `GenerateAgentHelpForCommand`
-- Registry-aware command help: `GenerateAgentHelpFromRegistry`
-- Flag: `--help-agent`
-
-Agent help is structured Markdown intended to be loaded into an automation
-agent's context after it discovers the CLI. It includes purpose, operating
-rules, discovery commands, usage, flags, positional arguments, examples, and
-safety notes. Hidden commands and hidden groups are omitted.
-
-```go
-config := yargs.HelpConfig{
-    Command: yargs.CommandInfo{
-        Name:        "app",
-        Description: "Manage app services",
-        Agent: yargs.AgentInfo{
-            Summary: "Use app to inspect and operate services.",
-            Rules: []string{
-                "Prefer --json when parsing command output.",
-            },
-            Safety: []string{
-                "Do not delete services unless the user explicitly asks.",
-            },
-        },
-    },
-}
-
-fmt.Print(yargs.GenerateAgentHelp(config, struct{}{}))
-```
-
 ### Parse-and-handle help
 
 `ParseWithCommandAndHelp` and `ParseAndHandleHelp` will detect `help`, `-h`,
-`--help`, and `--help-agent` and return the right error sentinel.
+and `--help` and return the matching error sentinel.
 `ParseAndHandleHelp` prints help automatically and returns `ErrShown`.
 The `help` subcommand is supported as `app help` or `app help <command>`.
 
@@ -280,12 +242,9 @@ The `help` subcommand is supported as `app help` or `app help <command>`.
 
 You control help output with these fields:
 
-- `CommandInfo`: `Name`, `Description`, `Examples`, `Agent`
-- `SubCommandInfo`: `Name`, `Description`, `Usage`, `Examples`, `Aliases`, `Hidden`, `Agent`
-- `GroupInfo`: `Name`, `Description`, `Commands`, `Hidden`, `Agent`
-
-`AgentInfo` can provide `Summary`, `Rules`, `Discovery`, and `Safety`. Rules and
-safety notes inherit from the CLI to groups and commands.
+- `CommandInfo`: `Name`, `Description`, `Examples`
+- `SubCommandInfo`: `Name`, `Description`, `Usage`, `Examples`, `Aliases`, `Hidden`
+- `GroupInfo`: `Name`, `Description`, `Commands`, `Hidden`
 
 ## Flag Tags
 
@@ -403,8 +362,7 @@ remaining, values := yargs.ConsumeFlagsBySpec(os.Args[1:], specs)
 
 ## Registry & Introspection
 
-Use `Registry` for schema-aware command resolution, positional metadata, and
-registry-backed agent help.
+Use `Registry` for schema-aware command resolution and positional metadata.
 
 ```go
 type RunFlags struct {
@@ -422,9 +380,6 @@ reg := yargs.Registry{
             Info: yargs.SubCommandInfo{
                 Name:        "run",
                 Description: "Run a service",
-                Agent: yargs.AgentInfo{
-                    Summary: "Start a named service.",
-                },
             },
             FlagsSchema: RunFlags{},
             ArgsSchema:  RunArgs{},
@@ -438,8 +393,6 @@ if ok {
         fmt.Printf("arg0 name=%s required=%v\n", spec.Name, spec.Required)
     }
 }
-
-fmt.Print(yargs.GenerateAgentHelpFromRegistry(reg, []string{"run"}, struct{}{}))
 ```
 
 ## Remaining Args (`--`)
@@ -456,7 +409,7 @@ result, _ := yargs.ParseFlags[Flags]([]string{"-v", "arg1", "--", "--raw", "x"})
 
 Yargs exposes structured errors for control flow and diagnostics:
 
-- `ErrHelp`, `ErrSubCommandHelp`, `ErrHelpAgent` for help requests.
+- `ErrHelp` and `ErrSubCommandHelp` for help requests.
 - `ErrShown` from `ParseAndHandleHelp` when it already printed output.
 - `InvalidFlagError` for unknown flags.
 - `InvalidArgsError` for bad positional args.
@@ -470,7 +423,7 @@ error chain for `FlagValueError`.
 
 For full, generated API docs, see:
 
-https://pkg.go.dev/github.com/shayne/yargs
+https://pkg.go.dev/github.com/shayne/yargs/v2
 
 ## Development
 

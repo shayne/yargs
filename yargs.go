@@ -36,7 +36,6 @@ type Port uint16
 const (
 	helpFlagLong  = "--help"
 	helpFlagShort = "-h"
-	helpFlagAgent = "--help-agent"
 	helpCommand   = "help"
 )
 
@@ -47,9 +46,6 @@ var (
 
 	// ErrSubCommandHelp is returned when subcommand-specific help is requested
 	ErrSubCommandHelp = errors.New("subcommand help requested")
-
-	// ErrHelpAgent is returned when agent-readable help is requested (--help-agent).
-	ErrHelpAgent = errors.New("agent help requested")
 
 	// ErrShown is returned by ParseAndHandleHelp when help or an error message was displayed.
 	// This allows callers to distinguish between "message displayed successfully" and other errors.
@@ -101,20 +97,11 @@ func (e *FlagValueError) Unwrap() error {
 	return e.Err
 }
 
-// AgentInfo contains optional guidance for agent-readable help output.
-type AgentInfo struct {
-	Summary   string
-	Rules     []string
-	Safety    []string
-	Discovery []string
-}
-
 // CommandInfo contains metadata about the CLI command for help generation.
 type CommandInfo struct {
 	Name        string
 	Description string
 	Examples    []string
-	Agent       AgentInfo
 }
 
 // SubCommandInfo contains metadata about a subcommand for help generation.
@@ -125,7 +112,6 @@ type SubCommandInfo struct {
 	Examples    []string
 	Aliases     []string
 	Hidden      bool // Hidden subcommands don't appear in help but still work
-	Agent       AgentInfo
 }
 
 // Group represents a collection of related subcommands with their runtime handlers.
@@ -170,7 +156,6 @@ type GroupInfo struct {
 	Description string
 	Commands    map[string]SubCommandInfo // Commands within this group
 	Hidden      bool                      // Hidden groups don't appear in help but still work
-	Agent       AgentInfo
 }
 
 // HelpConfig contains all metadata needed for help generation.
@@ -211,32 +196,6 @@ type Registry struct {
 	Command     CommandInfo
 	SubCommands map[string]CommandSpec
 	Groups      map[string]GroupSpec
-}
-
-type AgentHelpTargetKind string
-
-const (
-	AgentHelpGlobal       AgentHelpTargetKind = "global"
-	AgentHelpGroup        AgentHelpTargetKind = "group"
-	AgentHelpCommand      AgentHelpTargetKind = "command"
-	AgentHelpGroupCommand AgentHelpTargetKind = "group_command"
-)
-
-type AgentHelpTarget struct {
-	Kind        AgentHelpTargetKind
-	Path        []string
-	Command     CommandInfo
-	Group       GroupInfo
-	SubCommand  SubCommandInfo
-	FlagsSchema any
-	ArgsSchema  any
-}
-
-var defaultAgentRules = []string{
-	"Prefer exact examples when they match the task.",
-	"Use command-specific agent help before running an unfamiliar command.",
-	"Do not invent flags; use only flags listed in this context or command help.",
-	"Preserve arguments after `--` as payload or application arguments.",
 }
 
 // HelpConfig returns a HelpConfig derived from the registry.
@@ -1211,8 +1170,7 @@ func GenerateGlobalHelp[G any](config HelpConfig, globalFlagsExample G) string {
 			}
 			b.WriteString("\n")
 		}
-		b.WriteString(fmt.Sprintf("%-28s %s\n", fmt.Sprintf("    %s, %s", helpFlagShort, helpFlagLong), "Show help"))
-		b.WriteString(fmt.Sprintf("%-28s %s\n\n", fmt.Sprintf("        %s", helpFlagAgent), "Show agent-readable CLI context"))
+		b.WriteString(fmt.Sprintf("%-28s %s\n\n", fmt.Sprintf("    %s, %s", helpFlagShort, helpFlagLong), "Show help"))
 	}
 
 	// Examples
@@ -1472,8 +1430,7 @@ func GenerateSubCommandHelp[G any, S any, A any](config HelpConfig, subCmdName s
 			}
 			b.WriteString("\n")
 		}
-		b.WriteString(fmt.Sprintf("%-28s %s\n", fmt.Sprintf("    %s, %s", helpFlagShort, helpFlagLong), "Show this help message"))
-		b.WriteString(fmt.Sprintf("%-28s %s\n\n", fmt.Sprintf("        %s", helpFlagAgent), "Show agent-readable CLI context"))
+		b.WriteString(fmt.Sprintf("%-28s %s\n\n", fmt.Sprintf("    %s, %s", helpFlagShort, helpFlagLong), "Show this help message"))
 	}
 
 	// Global options
@@ -1520,607 +1477,7 @@ func GenerateSubCommandHelpFromConfig[G any](config HelpConfig, subCmdName strin
 	return GenerateSubCommandHelp(config, subCmdName, globalFlagsExample, struct{}{}, struct{}{})
 }
 
-// GenerateAgentHelp generates agent-readable help for the entire CLI.
-func GenerateAgentHelp[G any](config HelpConfig, globalFlagsExample G) string {
-	target := AgentHelpTarget{
-		Kind:    AgentHelpGlobal,
-		Command: config.Command,
-	}
-	return renderAgentHelp(config, target, globalFlagsExample)
-}
-
-// GenerateAgentHelpForCommand generates agent-readable help for a flat command,
-// command group, or grouped command from HelpConfig metadata.
-func GenerateAgentHelpForCommand[G any, S any, A any](config HelpConfig, commandPath []string, globalFlagsExample G, flagsExample S, argsExample A) string {
-	target, ok := agentHelpTargetFromConfig(config, commandPath)
-	if !ok {
-		return unknownAgentHelpTarget(config, commandPath)
-	}
-	if target.Kind == AgentHelpCommand || target.Kind == AgentHelpGroupCommand {
-		target.FlagsSchema = flagsExample
-		target.ArgsSchema = argsExample
-	}
-	return renderAgentHelp(config, target, globalFlagsExample)
-}
-
-// GenerateAgentHelpFromRegistry generates agent-readable help using the
-// registry's command metadata plus optional command flag and argument schemas.
-func GenerateAgentHelpFromRegistry[G any](reg Registry, commandPath []string, globalFlagsExample G) string {
-	config := reg.HelpConfig()
-	target, ok := agentHelpTargetFromConfig(config, commandPath)
-	if !ok {
-		return unknownAgentHelpTarget(config, commandPath)
-	}
-	if target.Kind == AgentHelpCommand || target.Kind == AgentHelpGroupCommand {
-		if spec, ok := reg.CommandSpec(target.Path); ok {
-			target.FlagsSchema = spec.FlagsSchema
-			target.ArgsSchema = spec.ArgsSchema
-		}
-	}
-	return renderAgentHelp(config, target, globalFlagsExample)
-}
-
-func agentHelpTargetFromConfig(config HelpConfig, commandPath []string) (AgentHelpTarget, bool) {
-	if len(commandPath) == 0 {
-		return AgentHelpTarget{
-			Kind:    AgentHelpGlobal,
-			Command: config.Command,
-		}, true
-	}
-
-	if len(commandPath) == 1 {
-		name := commandPath[0]
-		if canonical, ok := canonicalFlatCommandName(config, name); ok {
-			return AgentHelpTarget{
-				Kind:       AgentHelpCommand,
-				Path:       []string{canonical},
-				Command:    config.Command,
-				SubCommand: config.SubCommands[canonical],
-			}, true
-		}
-		if group, ok := config.Groups[name]; ok {
-			if group.Hidden {
-				return AgentHelpTarget{}, false
-			}
-			return AgentHelpTarget{
-				Kind:    AgentHelpGroup,
-				Path:    []string{name},
-				Command: config.Command,
-				Group:   group,
-			}, true
-		}
-		return AgentHelpTarget{}, false
-	}
-
-	if len(commandPath) == 2 {
-		groupName := commandPath[0]
-		cmdName, ok := canonicalGroupCommandName(config, groupName, commandPath[1])
-		if !ok {
-			return AgentHelpTarget{}, false
-		}
-		group := config.Groups[groupName]
-		return AgentHelpTarget{
-			Kind:       AgentHelpGroupCommand,
-			Path:       []string{groupName, cmdName},
-			Command:    config.Command,
-			Group:      group,
-			SubCommand: group.Commands[cmdName],
-		}, true
-	}
-
-	return AgentHelpTarget{}, false
-}
-
-func canonicalFlatCommandName(config HelpConfig, name string) (string, bool) {
-	if info, ok := config.SubCommands[name]; ok && !info.Hidden {
-		return name, true
-	}
-	aliases := buildAliasMaps(config)
-	canonical, ok := aliases.flat[name]
-	if !ok {
-		return "", false
-	}
-	info, ok := config.SubCommands[canonical]
-	if !ok || info.Hidden {
-		return "", false
-	}
-	return canonical, true
-}
-
-func canonicalGroupCommandName(config HelpConfig, groupName, cmdName string) (string, bool) {
-	group, ok := config.Groups[groupName]
-	if !ok || group.Hidden {
-		return "", false
-	}
-	if info, ok := group.Commands[cmdName]; ok && !info.Hidden {
-		return cmdName, true
-	}
-	aliases := buildAliasMaps(config)
-	canonical, ok := aliases.group[groupName][cmdName]
-	if !ok {
-		return "", false
-	}
-	info, ok := group.Commands[canonical]
-	if !ok || info.Hidden {
-		return "", false
-	}
-	return canonical, true
-}
-
-func unknownAgentHelpTarget(config HelpConfig, commandPath []string) string {
-	return fmt.Sprintf("Unknown command: %s. Run `%s --help-agent` to inspect available commands.\n", strings.Join(commandPath, " "), config.Command.Name)
-}
-
-func renderAgentHelp(config HelpConfig, target AgentHelpTarget, globalFlagsExample any) string {
-	switch target.Kind {
-	case AgentHelpGlobal:
-		return renderGlobalAgentHelp(config, target, globalFlagsExample)
-	case AgentHelpGroup:
-		return renderGroupAgentHelp(config, target, globalFlagsExample)
-	case AgentHelpCommand, AgentHelpGroupCommand:
-		return renderCommandAgentHelp(config, target, globalFlagsExample)
-	default:
-		return unknownAgentHelpTarget(config, target.Path)
-	}
-}
-
-func renderAgentList(b *strings.Builder, items []string) {
-	for _, item := range items {
-		item = strings.TrimSpace(item)
-		if item == "" {
-			continue
-		}
-		b.WriteString("- ")
-		b.WriteString(item)
-		b.WriteString("\n")
-	}
-}
-
-func combinedAgentRules(infos ...AgentInfo) []string {
-	rules := make([]string, 0, len(defaultAgentRules))
-	rules = append(rules, defaultAgentRules...)
-	for _, info := range infos {
-		for _, rule := range info.Rules {
-			if strings.TrimSpace(rule) == "" {
-				continue
-			}
-			rules = append(rules, rule)
-		}
-	}
-	return rules
-}
-
-func combinedAgentSafety(infos ...AgentInfo) []string {
-	var safety []string
-	for _, info := range infos {
-		for _, note := range info.Safety {
-			if strings.TrimSpace(note) == "" {
-				continue
-			}
-			safety = append(safety, note)
-		}
-	}
-	return safety
-}
-
-func agentPurpose(description string, info AgentInfo) string {
-	if strings.TrimSpace(info.Summary) != "" {
-		return info.Summary
-	}
-	if strings.TrimSpace(description) != "" {
-		return description
-	}
-	return "Agent-readable context for this command."
-}
-
-func visibleSubcommandNames(commands map[string]SubCommandInfo) []string {
-	names := make([]string, 0, len(commands))
-	for name, info := range commands {
-		if !info.Hidden {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
-	return names
-}
-
-func visibleGroupNames(groups map[string]GroupInfo) []string {
-	names := make([]string, 0, len(groups))
-	for name, info := range groups {
-		if !info.Hidden {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
-	return names
-}
-
-func renderGlobalAgentHelp(config HelpConfig, target AgentHelpTarget, globalFlagsExample any) string {
-	var b strings.Builder
-	b.WriteString("# ")
-	b.WriteString(config.Command.Name)
-	b.WriteString(" Agent Context\n\n")
-
-	b.WriteString("## Purpose\n\n")
-	b.WriteString(agentPurpose(config.Command.Description, config.Command.Agent))
-	b.WriteString("\n\n")
-
-	b.WriteString("## Usage\n\n")
-	b.WriteString("```\n")
-	b.WriteString(agentUsage(config, target))
-	b.WriteString("\n```\n\n")
-
-	b.WriteString("## Operating Rules\n\n")
-	renderAgentList(&b, combinedAgentRules(config.Command.Agent))
-	b.WriteString("\n")
-
-	discovery := make([]string, 0)
-	for _, name := range visibleSubcommandNames(config.SubCommands) {
-		discovery = append(discovery, fmt.Sprintf("Run `%s %s --help-agent` for command-specific context.", config.Command.Name, name))
-	}
-	for _, name := range visibleGroupNames(config.Groups) {
-		discovery = append(discovery, fmt.Sprintf("Run `%s %s --help-agent` for group-specific context.", config.Command.Name, name))
-	}
-	discovery = append(discovery, config.Command.Agent.Discovery...)
-	if len(discovery) > 0 {
-		b.WriteString("## Discovery\n\n")
-		renderAgentList(&b, discovery)
-		b.WriteString("\n")
-	}
-
-	renderAgentFlagsSection(&b, "Global Options", globalFlagsExample)
-	renderAgentCommandsSection(&b, config)
-	renderAgentGroupsSection(&b, config)
-	renderAgentExamplesSection(&b, config.Command.Examples)
-	renderAgentSafetySection(&b, config.Command.Agent.Safety)
-
-	return b.String()
-}
-
-func renderGroupAgentHelp(config HelpConfig, target AgentHelpTarget, globalFlagsExample any) string {
-	var b strings.Builder
-	b.WriteString("# ")
-	b.WriteString(config.Command.Name)
-	if len(target.Path) > 0 {
-		b.WriteString(" ")
-		b.WriteString(target.Path[0])
-	}
-	b.WriteString(" Agent Context\n\n")
-
-	b.WriteString("## Purpose\n\n")
-	b.WriteString(agentPurpose(target.Group.Description, target.Group.Agent))
-	b.WriteString("\n\n")
-
-	b.WriteString("## Usage\n\n")
-	b.WriteString("```\n")
-	b.WriteString(agentUsage(config, target))
-	b.WriteString("\n```\n\n")
-
-	b.WriteString("## Operating Rules\n\n")
-	renderAgentList(&b, combinedAgentRules(config.Command.Agent, target.Group.Agent))
-	b.WriteString("\n")
-
-	discovery := make([]string, 0)
-	for _, name := range visibleSubcommandNames(target.Group.Commands) {
-		discovery = append(discovery, fmt.Sprintf("Run `%s %s %s --help-agent` for command-specific context.", config.Command.Name, target.Path[0], name))
-	}
-	discovery = append(discovery, target.Group.Agent.Discovery...)
-	if len(discovery) > 0 {
-		b.WriteString("## Discovery\n\n")
-		renderAgentList(&b, discovery)
-		b.WriteString("\n")
-	}
-
-	renderAgentFlagsSection(&b, "Global Options", globalFlagsExample)
-	renderAgentGroupCommandsSection(&b, config, target.Group, target.Path[0])
-	renderAgentSafetySection(&b, combinedAgentSafety(config.Command.Agent, target.Group.Agent))
-
-	return b.String()
-}
-
-func renderCommandAgentHelp(config HelpConfig, target AgentHelpTarget, globalFlagsExample any) string {
-	var b strings.Builder
-	b.WriteString("# ")
-	b.WriteString(config.Command.Name)
-	if len(target.Path) > 0 {
-		b.WriteString(" ")
-		b.WriteString(strings.Join(target.Path, " "))
-	}
-	b.WriteString(" Agent Context\n\n")
-
-	b.WriteString("## Purpose\n\n")
-	b.WriteString(agentPurpose(target.SubCommand.Description, target.SubCommand.Agent))
-	b.WriteString("\n\n")
-
-	if len(target.SubCommand.Aliases) > 0 {
-		b.WriteString("**Aliases**: ")
-		b.WriteString(agentBacktickList(target.SubCommand.Aliases))
-		b.WriteString("\n\n")
-	}
-
-	b.WriteString("## Usage\n\n")
-	b.WriteString("```\n")
-	b.WriteString(agentUsage(config, target))
-	b.WriteString("\n```\n\n")
-
-	b.WriteString("## Operating Rules\n\n")
-	renderAgentList(&b, combinedAgentRules(config.Command.Agent, target.Group.Agent, target.SubCommand.Agent))
-	b.WriteString("\n")
-
-	if len(target.SubCommand.Agent.Discovery) > 0 {
-		b.WriteString("## Discovery\n\n")
-		renderAgentList(&b, target.SubCommand.Agent.Discovery)
-		b.WriteString("\n")
-	}
-
-	renderAgentArgsSection(&b, target.ArgsSchema)
-	renderAgentFlagsSection(&b, "Options", target.FlagsSchema)
-	renderAgentFlagsSection(&b, "Global Options", globalFlagsExample)
-	renderAgentExamplesSection(&b, target.SubCommand.Examples)
-	renderAgentSafetySection(&b, combinedAgentSafety(config.Command.Agent, target.Group.Agent, target.SubCommand.Agent))
-
-	return b.String()
-}
-
-func agentUsage(config HelpConfig, target AgentHelpTarget) string {
-	commandName := config.Command.Name
-	switch target.Kind {
-	case AgentHelpGlobal:
-		return fmt.Sprintf("%s [GLOBAL_OPTIONS] COMMAND [ARGS...]", commandName)
-	case AgentHelpGroup:
-		if len(target.Path) == 0 {
-			return fmt.Sprintf("%s [GLOBAL_OPTIONS] COMMAND [ARGS...]", commandName)
-		}
-		return fmt.Sprintf("%s [GLOBAL_OPTIONS] %s COMMAND [ARGS...]", commandName, target.Path[0])
-	case AgentHelpCommand, AgentHelpGroupCommand:
-		if target.SubCommand.Usage != "" {
-			return agentExplicitUsage(commandName, target.Path, target.SubCommand.Usage)
-		}
-		usage := fmt.Sprintf("%s [GLOBAL_OPTIONS]", commandName)
-		if len(target.Path) > 0 {
-			usage += " " + strings.Join(target.Path, " ")
-		}
-		for _, arg := range agentArgsInfo(target.ArgsSchema) {
-			usage += " " + agentArgUsage(arg)
-		}
-		usage += " [OPTIONS]"
-		return usage
-	default:
-		return commandName
-	}
-}
-
-func agentExplicitUsage(commandName string, commandPath []string, usage string) string {
-	usage = strings.TrimSpace(usage)
-	if usage == "" {
-		return fmt.Sprintf("%s [GLOBAL_OPTIONS]", commandName)
-	}
-	if usage == commandName || strings.HasPrefix(usage, commandName+" ") {
-		return usage
-	}
-
-	prefix := fmt.Sprintf("%s [GLOBAL_OPTIONS]", commandName)
-	path := strings.Join(commandPath, " ")
-	if path == "" {
-		return prefix + " " + usage
-	}
-	if usage == path || strings.HasPrefix(usage, path+" ") {
-		return prefix + " " + usage
-	}
-
-	last := commandPath[len(commandPath)-1]
-	if usage == last || strings.HasPrefix(usage, last+" ") {
-		if len(commandPath) == 1 {
-			return prefix + " " + usage
-		}
-		parent := strings.Join(commandPath[:len(commandPath)-1], " ")
-		return prefix + " " + parent + " " + usage
-	}
-
-	return prefix + " " + path + " " + usage
-}
-
-func renderAgentArgsSection(b *strings.Builder, schema any) {
-	args := agentArgsInfo(schema)
-	if len(args) == 0 {
-		return
-	}
-	b.WriteString("## Arguments\n\n")
-	for _, arg := range args {
-		argName := strings.ToUpper(arg.Name)
-		b.WriteString("### `")
-		b.WriteString(argName)
-		b.WriteString("`\n\n")
-		if arg.Description != "" {
-			b.WriteString(arg.Description)
-			b.WriteString("\n\n")
-		}
-		b.WriteString(fmt.Sprintf("- **Type**: `%s`\n", arg.Type))
-		b.WriteString(fmt.Sprintf("- **Required**: %v\n", arg.Required || (arg.Variadic && arg.MinCount > 0)))
-		if arg.Variadic {
-			b.WriteString(fmt.Sprintf("- **Variadic**: true (minimum: %d)\n", arg.MinCount))
-		}
-		b.WriteString("\n")
-	}
-}
-
-func renderAgentFlagsSection(b *strings.Builder, title string, schema any) {
-	flags := agentFlagInfo(schema)
-	if len(flags) == 0 {
-		return
-	}
-	b.WriteString("## ")
-	b.WriteString(title)
-	b.WriteString("\n\n")
-	for _, flag := range flags {
-		b.WriteString("### `--")
-		b.WriteString(flag.Name)
-		b.WriteString("`")
-		if flag.ShortName != "" {
-			b.WriteString(fmt.Sprintf(" (short: `-%s`)", flag.ShortName))
-		}
-		b.WriteString("\n\n")
-		if flag.Description != "" {
-			b.WriteString(flag.Description)
-			b.WriteString("\n\n")
-		}
-		b.WriteString(fmt.Sprintf("- **Type**: `%s`\n", flag.Type))
-		if flag.DefaultVal != "" {
-			b.WriteString(fmt.Sprintf("- **Default**: `%s`\n", flag.DefaultVal))
-		}
-		b.WriteString("\n")
-	}
-}
-
-func renderAgentCommandsSection(b *strings.Builder, config HelpConfig) {
-	names := visibleSubcommandNames(config.SubCommands)
-	if len(names) == 0 {
-		return
-	}
-	b.WriteString("## Commands\n\n")
-	for _, name := range names {
-		info := config.SubCommands[name]
-		b.WriteString("### `")
-		b.WriteString(name)
-		b.WriteString("`\n\n")
-		if info.Description != "" {
-			b.WriteString(info.Description)
-			b.WriteString("\n\n")
-		}
-		if len(info.Aliases) > 0 {
-			b.WriteString("**Aliases**: ")
-			b.WriteString(agentBacktickList(info.Aliases))
-			b.WriteString("\n\n")
-		}
-		if info.Agent.Summary != "" {
-			b.WriteString(info.Agent.Summary)
-			b.WriteString("\n\n")
-		}
-		b.WriteString(fmt.Sprintf("Run `%s %s --help-agent` for command-specific context.\n\n", config.Command.Name, name))
-	}
-}
-
-func renderAgentGroupsSection(b *strings.Builder, config HelpConfig) {
-	names := visibleGroupNames(config.Groups)
-	if len(names) == 0 {
-		return
-	}
-	b.WriteString("## Command Groups\n\n")
-	for _, name := range names {
-		info := config.Groups[name]
-		b.WriteString("### `")
-		b.WriteString(name)
-		b.WriteString("`\n\n")
-		if info.Description != "" {
-			b.WriteString(info.Description)
-			b.WriteString("\n\n")
-		}
-		if info.Agent.Summary != "" {
-			b.WriteString(info.Agent.Summary)
-			b.WriteString("\n\n")
-		}
-		b.WriteString(fmt.Sprintf("Run `%s %s --help-agent` for group-specific context.\n\n", config.Command.Name, name))
-	}
-}
-
-func renderAgentGroupCommandsSection(b *strings.Builder, config HelpConfig, group GroupInfo, groupName string) {
-	names := visibleSubcommandNames(group.Commands)
-	if len(names) == 0 {
-		return
-	}
-	b.WriteString("## Commands\n\n")
-	for _, name := range names {
-		info := group.Commands[name]
-		b.WriteString("### `")
-		b.WriteString(groupName)
-		b.WriteString(" ")
-		b.WriteString(name)
-		b.WriteString("`\n\n")
-		if info.Description != "" {
-			b.WriteString(info.Description)
-			b.WriteString("\n\n")
-		}
-		if len(info.Aliases) > 0 {
-			b.WriteString("**Aliases**: ")
-			b.WriteString(agentBacktickList(info.Aliases))
-			b.WriteString("\n\n")
-		}
-		if info.Agent.Summary != "" {
-			b.WriteString(info.Agent.Summary)
-			b.WriteString("\n\n")
-		}
-		b.WriteString(fmt.Sprintf("Run `%s %s %s --help-agent` for command-specific context.\n\n", config.Command.Name, groupName, name))
-	}
-}
-
-func renderAgentExamplesSection(b *strings.Builder, examples []string) {
-	if len(examples) == 0 {
-		return
-	}
-	b.WriteString("## Examples\n\n")
-	for _, example := range examples {
-		example = strings.TrimSpace(example)
-		if example == "" {
-			continue
-		}
-		b.WriteString("```\n")
-		b.WriteString(example)
-		b.WriteString("\n```\n\n")
-	}
-}
-
-func renderAgentSafetySection(b *strings.Builder, notes []string) {
-	if len(notes) == 0 {
-		return
-	}
-	b.WriteString("## Safety Notes\n\n")
-	renderAgentList(b, notes)
-	b.WriteString("\n")
-}
-
-func agentBacktickList(values []string) string {
-	quoted := make([]string, 0, len(values))
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
-		}
-		quoted = append(quoted, fmt.Sprintf("`%s`", value))
-	}
-	return strings.Join(quoted, ", ")
-}
-
-func agentArgUsage(arg argInfo) string {
-	name := strings.ToUpper(arg.Name)
-	if arg.Variadic {
-		if arg.MinCount > 0 {
-			return fmt.Sprintf("<%s...>", name)
-		}
-		return fmt.Sprintf("[%s...]", name)
-	}
-	if arg.Required {
-		return fmt.Sprintf("<%s>", name)
-	}
-	return fmt.Sprintf("[%s]", name)
-}
-
-func agentFlagInfo(schema any) []flagInfo {
-	t := agentSchemaType(schema)
-	if t == nil {
-		return nil
-	}
-	return extractFlagInfo(t)
-}
-
-func agentArgsInfo(schema any) []argInfo {
-	t := agentSchemaType(schema)
-	if t == nil {
-		return nil
-	}
-	return extractArgsInfo(t)
-}
-
-func agentSchemaType(schema any) reflect.Type {
+func taggedStructType(schema any) reflect.Type {
 	if schema == nil {
 		return nil
 	}
@@ -2188,13 +1545,9 @@ func ParseWithCommand[G any, S any, A any](args []string) (*TypedParseResult[G, 
 			return nil, ErrHelp
 		}
 
-		// Check for subcommand help
-		if len(args) > 1 {
-			for i := 1; i < len(args); i++ {
-				if args[i] == helpFlagLong || args[i] == helpFlagShort {
-					return nil, ErrSubCommandHelp
-				}
-			}
+		// Check for subcommand help before the payload separator.
+		if hasHelpFlag(args[1:]) {
+			return nil, ErrSubCommandHelp
 		}
 	}
 
@@ -2310,7 +1663,7 @@ type TypedParseResult[G any, S any, A any] struct {
 }
 
 // ParseWithCommandAndHelp parses command-line arguments with automatic help generation.
-// If help is requested (via --help, -h, help subcommand, or --help-agent), it generates
+// If help is requested (via --help, -h, or the help subcommand), it generates
 // the help text and returns it in the HelpText field along with the appropriate error.
 func ParseWithCommandAndHelp[G any, S any, A any](args []string, config HelpConfig) (*TypedParseResult[G, S, A], error) {
 	var globalFlags G
@@ -2320,8 +1673,6 @@ func ParseWithCommandAndHelp[G any, S any, A any](args []string, config HelpConf
 	// Check for help flags before parsing.
 	if len(args) > 0 {
 		args = ApplyAliases(args, config)
-		globalFlagTypes := extractFlagTypes(reflect.ValueOf(globalFlags))
-		agentArgs := agentHelpTargetArgs(args, config, globalFlagTypes)
 
 		// Check for "help SUBCOMMAND" pattern first (more specific)
 		if args[0] == helpCommand && len(args) > 1 {
@@ -2330,20 +1681,6 @@ func ParseWithCommandAndHelp[G any, S any, A any](args []string, config HelpConf
 			return &TypedParseResult[G, S, A]{
 				HelpText: helpText,
 			}, ErrSubCommandHelp
-		}
-
-		// Check for global agent help.
-		if args[0] == helpFlagAgent {
-			helpText := GenerateAgentHelp(config, globalFlags)
-			return &TypedParseResult[G, S, A]{
-				HelpText: helpText,
-			}, ErrHelpAgent
-		}
-		if agentHelpWithNoCommandTarget(agentArgs) {
-			helpText := GenerateAgentHelp(config, globalFlags)
-			return &TypedParseResult[G, S, A]{
-				HelpText: helpText,
-			}, ErrHelpAgent
 		}
 
 		// Check for global human help.
@@ -2366,15 +1703,7 @@ func ParseWithCommandAndHelp[G any, S any, A any](args []string, config HelpConf
 			}
 
 			// Check if help is requested for this subcommand.
-			help, agentHelp := helpFlagsInArgs(args[1:])
-			if agentHelp {
-				subCmdName = ExtractSubcommand(agentArgs)
-				helpText := GenerateAgentHelpForCommand(config, []string{subCmdName}, globalFlags, subCmdFlags, argsStruct)
-				return &TypedParseResult[G, S, A]{
-					HelpText: helpText,
-				}, ErrHelpAgent
-			}
-			if help {
+			if hasHelpFlag(args[1:]) {
 				helpText := GenerateSubCommandHelp(config, subCmdName, globalFlags, subCmdFlags, argsStruct)
 				return &TypedParseResult[G, S, A]{
 					HelpText: helpText,
@@ -2433,7 +1762,7 @@ func ResolveCommand(args []string, config HelpConfig) (ResolvedCommand, bool, er
 	if len(args) == 0 {
 		return ResolvedCommand{}, false, nil
 	}
-	if args[0] == helpCommand || args[0] == helpFlagLong || args[0] == helpFlagShort || args[0] == helpFlagAgent {
+	if args[0] == helpCommand || args[0] == helpFlagLong || args[0] == helpFlagShort {
 		return ResolvedCommand{}, false, nil
 	}
 	args = ApplyAliases(args, config)
@@ -2492,44 +1821,24 @@ func isHelpFlag(arg string) bool {
 	return arg == helpCommand || arg == helpFlagLong || arg == helpFlagShort
 }
 
-func helpFlagsInArgs(args []string) (help bool, agentHelp bool) {
+func hasHelpFlag(args []string) bool {
 	for _, arg := range args {
-		if arg == helpFlagLong || arg == helpFlagShort {
-			help = true
+		if arg == "--" {
+			break
 		}
-		if arg == helpFlagAgent {
-			agentHelp = true
+		if arg == helpFlagLong || arg == helpFlagShort {
+			return true
 		}
 	}
-	return help, agentHelp
+	return false
 }
 
-func groupedHelpTargets(args []string) (groupHelp bool, groupAgentHelp bool, commandHelp bool, commandAgentHelp bool) {
+func groupedHelpTargets(args []string) (groupHelp, commandHelp bool) {
 	indices := findNonFlagArgs(args)
 	if len(indices) < 2 {
-		groupHelp, groupAgentHelp = helpFlagsInArgs(args)
-		return groupHelp, groupAgentHelp, false, false
+		return hasHelpFlag(args), false
 	}
-	groupHelp, groupAgentHelp = helpFlagsInArgs(args[indices[0]+1 : indices[1]])
-	commandHelp, commandAgentHelp = helpFlagsInArgs(args[indices[1]+1:])
-	return groupHelp, groupAgentHelp, commandHelp, commandAgentHelp
-}
-
-func agentHelpTargetArgs(args []string, config HelpConfig, globalFlagTypes map[string]reflect.Kind) []string {
-	specs := make(map[string]ConsumeSpec, len(globalFlagTypes))
-	for name, kind := range globalFlagTypes {
-		specs[name] = ConsumeSpec{Kind: kind}
-	}
-	remaining, _ := ConsumeFlagsBySpec(args, specs)
-	return ApplyAliases(remaining, config)
-}
-
-func agentHelpWithNoCommandTarget(args []string) bool {
-	_, agentHelp := helpFlagsInArgs(args)
-	if !agentHelp {
-		return false
-	}
-	return len(findNonFlagArgs(args)) == 0
+	return hasHelpFlag(args[indices[0]+1 : indices[1]]), hasHelpFlag(args[indices[1]+1:])
 }
 
 // stripFirstNonFlagArg removes the first non-flag argument from args.
@@ -2615,17 +1924,8 @@ func RunSubcommandsWithGroups[G any](ctx context.Context, args []string, config 
 		fmt.Print(GenerateGlobalHelp(config, globalFlagsExample))
 		return nil
 	}
-	if args[0] == helpFlagAgent {
-		fmt.Print(GenerateAgentHelp(config, globalFlagsExample))
-		return nil
-	}
 
 	args = ApplyAliases(args, config)
-	agentArgs := agentHelpTargetArgs(args, config, extractFlagTypes(reflect.ValueOf(globalFlagsExample)))
-	if agentHelpWithNoCommandTarget(agentArgs) {
-		fmt.Print(GenerateAgentHelp(config, globalFlagsExample))
-		return nil
-	}
 
 	// Validate no conflicts between flat commands and groups
 	for groupName := range groups {
@@ -2633,10 +1933,6 @@ func RunSubcommandsWithGroups[G any](ctx context.Context, args []string, config 
 			panic(fmt.Sprintf("command name %q conflicts with group name", groupName))
 		}
 	}
-	if handled, err := handleAgentHelpWithGroups(agentArgs, config, globalFlagsExample, commands, groups); handled {
-		return err
-	}
-
 	// Extract potential group and subcommand
 	// Returns ("group", "subcommand") for "docker run"
 	// Returns ("", "command") for "status"
@@ -2650,11 +1946,7 @@ func RunSubcommandsWithGroups[G any](ctx context.Context, args []string, config 
 	if first != "" && second != "" {
 		// Check if first arg is a group
 		if grp, isGroup := groups[first]; isGroup {
-			groupHelp, groupAgentHelp, commandHelp, commandAgentHelp := groupedHelpTargets(args)
-			if groupAgentHelp {
-				fmt.Print(GenerateAgentHelpForCommand(config, []string{first}, globalFlagsExample, struct{}{}, struct{}{}))
-				return nil
-			}
+			groupHelp, commandHelp := groupedHelpTargets(args)
 			if groupHelp {
 				fmt.Print(GenerateGroupHelp(config, first, globalFlagsExample))
 				return nil
@@ -2666,10 +1958,6 @@ func RunSubcommandsWithGroups[G any](ctx context.Context, args []string, config 
 			}
 			if commandHelp {
 				fmt.Print(GenerateGroupCommandHelp(config, first, second, globalFlagsExample))
-				return nil
-			}
-			if commandAgentHelp {
-				fmt.Print(GenerateAgentHelpForCommand(config, []string{first, second}, globalFlagsExample, struct{}{}, struct{}{}))
 				return nil
 			}
 			// Strip the group name from args before passing to handler
@@ -2689,11 +1977,6 @@ func RunSubcommandsWithGroups[G any](ctx context.Context, args []string, config 
 
 	// Check if it's a group (show group help)
 	if _, isGroup := groups[cmdName]; isGroup {
-		_, agentHelp := helpFlagsInArgs(args)
-		if agentHelp {
-			fmt.Print(GenerateAgentHelpForCommand(config, []string{cmdName}, globalFlagsExample, struct{}{}, struct{}{}))
-			return nil
-		}
 		fmt.Print(GenerateGroupHelp(config, cmdName, globalFlagsExample))
 		return nil
 	}
@@ -2703,59 +1986,11 @@ func RunSubcommandsWithGroups[G any](ctx context.Context, args []string, config 
 	if !ok {
 		return fmt.Errorf("unknown command: %s\nRun '%s --help' for usage", cmdName, config.Command.Name)
 	}
-	help, agentHelp := helpFlagsInArgs(args)
-	if agentHelp {
-		fmt.Print(GenerateAgentHelpForCommand(config, []string{cmdName}, globalFlagsExample, struct{}{}, struct{}{}))
-		return nil
-	}
-	if help {
+	if hasHelpFlag(args) {
 		fmt.Print(GenerateSubCommandHelpFromConfig(config, cmdName, globalFlagsExample))
 		return nil
 	}
 	return handler(ctx, args)
-}
-
-func handleAgentHelpWithGroups[G any](args []string, config HelpConfig, globalFlagsExample G, commands map[string]SubcommandHandler, groups map[string]Group) (bool, error) {
-	_, agentHelp := helpFlagsInArgs(args)
-	if !agentHelp {
-		return false, nil
-	}
-	if agentHelpWithNoCommandTarget(args) {
-		fmt.Print(GenerateAgentHelp(config, globalFlagsExample))
-		return true, nil
-	}
-
-	first, second := ExtractGroupAndSubcommand(args)
-	if first != "" && second != "" {
-		if grp, isGroup := groups[first]; isGroup {
-			_, groupAgentHelp, _, commandAgentHelp := groupedHelpTargets(args)
-			if groupAgentHelp {
-				fmt.Print(GenerateAgentHelpForCommand(config, []string{first}, globalFlagsExample, struct{}{}, struct{}{}))
-				return true, nil
-			}
-			if _, ok := grp.Commands[second]; !ok {
-				return true, fmt.Errorf("unknown command in group '%s': %s\nRun '%s %s' for usage", first, second, config.Command.Name, first)
-			}
-			if commandAgentHelp {
-				fmt.Print(GenerateAgentHelpForCommand(config, []string{first, second}, globalFlagsExample, struct{}{}, struct{}{}))
-				return true, nil
-			}
-		}
-	}
-
-	cmdName := first
-	if cmdName == "" {
-		cmdName = second
-	}
-	if _, isGroup := groups[cmdName]; isGroup {
-		fmt.Print(GenerateAgentHelpForCommand(config, []string{cmdName}, globalFlagsExample, struct{}{}, struct{}{}))
-		return true, nil
-	}
-	if _, ok := commands[cmdName]; !ok {
-		return true, fmt.Errorf("unknown command: %s\nRun '%s --help' for usage", cmdName, config.Command.Name)
-	}
-	fmt.Print(GenerateAgentHelpForCommand(config, []string{cmdName}, globalFlagsExample, struct{}{}, struct{}{}))
-	return true, nil
 }
 
 // isVerboseEnabled checks if verbose mode is enabled by looking for a "Verbose" field in the global flags struct.
@@ -2805,7 +2040,7 @@ func isVerboseEnabled[G any](globalFlags G) bool {
 func ParseAndHandleHelp[G any, S any, A any](args []string, config HelpConfig) (*TypedParseResult[G, S, A], error) {
 	result, err := ParseWithCommandAndHelp[G, S, A](args, config)
 	if err != nil {
-		if errors.Is(err, ErrHelp) || errors.Is(err, ErrSubCommandHelp) || errors.Is(err, ErrHelpAgent) {
+		if errors.Is(err, ErrHelp) || errors.Is(err, ErrSubCommandHelp) {
 			fmt.Print(result.HelpText)
 			return nil, ErrShown
 		}

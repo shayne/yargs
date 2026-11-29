@@ -20,7 +20,11 @@ type CompletionOptions struct {
 // CompletionFlags returns the long and short flag spellings in a tagged struct.
 func CompletionFlags(schema any) map[string]bool {
 	flags := make(map[string]bool)
-	for _, f := range agentFlagInfo(schema) {
+	typ := taggedStructType(schema)
+	if typ == nil {
+		return flags
+	}
+	for _, f := range extractFlagInfo(typ) {
 		takesValue := strings.TrimLeft(f.Type, "*") != "bool"
 		flags["--"+f.Name] = takesValue
 		if f.ShortName != "" {
